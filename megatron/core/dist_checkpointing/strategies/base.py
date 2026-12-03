@@ -4,12 +4,16 @@
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
+from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
 from typing import Any, DefaultDict, Union
 
 from ..mapping import CheckpointingException, ShardedStateDict, StateDict
 from .async_utils import AsyncCallsQueue, AsyncRequest
+
+
+_preparing_synchronous_save = ContextVar("_preparing_synchronous_save", default=False)
 
 
 class StrategyAction(Enum):
@@ -211,5 +215,9 @@ class AsyncSaveShardedStrategy(SaveShardedStrategy):
 
     def save(self, sharded_state_dict: ShardedStateDict, checkpoint_dir: Union[str, Path]):
         """Each async strategy can be trivially used as a sync strategy."""
-        async_request = self.async_save(sharded_state_dict, checkpoint_dir)
+        token = _preparing_synchronous_save.set(True)
+        try:
+            async_request = self.async_save(sharded_state_dict, checkpoint_dir)
+        finally:
+            _preparing_synchronous_save.reset(token)
         async_request.execute_sync()

@@ -33,6 +33,7 @@ from torch.distributed.checkpoint.storage import WriteResult
 from torch.futures import Future
 
 from .async_utils import _disable_gc
+from .base import _preparing_synchronous_save
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,10 @@ _results_queue = None
 
 def _get_write_results_queue():
     global _results_queue
+    if _preparing_synchronous_save.get():
+        # The writer coordinator and finalizer run in the same process for sync saves.
+        # Worker processes still deliver their results through the multiprocessing queues.
+        return queue.SimpleQueue()
     if _results_queue is None:
         ctx = mp.get_context("spawn")
         _results_queue = ctx.Manager().Queue()
