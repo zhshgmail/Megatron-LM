@@ -248,11 +248,14 @@ def save_state_dict_async_finalize(
 
     # Broadcast failure status to all ranks to raise exceptions everywhere if needed.
     # The failure details are only raised on the coordinator.
-    failures_occurred = torch.tensor(
-        [int(len(node_failures) > 0)], dtype=torch.int, device=torch.cuda.current_device()
-    )
-    torch.distributed.broadcast(
-        failures_occurred, src=dist_wrapper.coordinator_rank, group=dist_wrapper.group
-    )
+    failures_occurred = bool(node_failures)
+    if dist_wrapper.get_world_size() > 1:
+        status = torch.tensor(
+            [int(failures_occurred)], dtype=torch.int, device=torch.cuda.current_device()
+        )
+        torch.distributed.broadcast(
+            status, src=dist_wrapper.coordinator_rank, group=dist_wrapper.group
+        )
+        failures_occurred = bool(status.item())
     if failures_occurred:
         raise CheckpointException("write", node_failures)

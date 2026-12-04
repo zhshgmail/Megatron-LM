@@ -862,6 +862,7 @@ class TorchDistLoadShardedStrategy:
         checkpoint.load_state_dict(
             pyt_state_dict,
             fsr,
+            no_dist=torch.distributed.get_world_size() == 1,
             planner=MCoreLoadPlanner(
                 shapes_validation_sharded_tensors=flexible_shape_sharded_tensors,
                 allow_shape_mismatch_sharded_tensors=allow_shape_mismatch_sharded_tensors,
