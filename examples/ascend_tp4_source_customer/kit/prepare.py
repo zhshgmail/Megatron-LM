@@ -32,6 +32,8 @@ def workload(data):
                         raise ValueError(f"invalid Megatron indexed dataset header: {file}")
         args[args.index(flag) + 1] = str(operand)
     args[args.index("--distributed-backend") + 1] = "hccl"
+    # On 950DT the adaptor's fused causal path requests an unsupported fixed mask.
+    args.append("--no-masked-softmax-fusion")
     return args
 
 

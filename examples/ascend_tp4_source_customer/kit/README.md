@@ -13,6 +13,7 @@ The kit seals the original Megatron-LM `9539a12e`, TransformerEngineNPU `47d6044
 
 - The Ascend backend uses HCCL with deterministic mode enabled. The launch sets `CUDA_DEVICE_MAX_CONNECTIONS=1` for the original TP validation under the public adaptor's architecture report.
 - This TE revision's attention module selects flash attention unconditionally. The dense GPT spec uses Megatron's unfused dot-product attention for the requested backend and keeps TE projections, normalization and the optimizer.
+- The effective launch adds Megatron's `--no-masked-softmax-fusion` because the installed Ascend operator rejected the adaptor's fixed triangular mask on all four ranks. Megatron's unfused softmax applies the original causal mask and still computes softmax in FP32 before returning BF16 probabilities.
 - The GPT-2 tokenizer loads the local vocabulary and merges through `GPT2TokenizerFast`. The original C++ dataset helper builds using the venv's Python ABI.
 - The two launches use MCore's `torch_dist` checkpoint support with the MCore strategy so checkpoint loading can resolve the recorded strategy offline.
 
