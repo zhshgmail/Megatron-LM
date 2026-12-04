@@ -1,5 +1,7 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
+import torch
+
 from megatron.core.models.gpt import GPTModel
 from megatron.core.models.gpt.gpt_layer_specs import (
     get_gpt_decoder_block_spec,
@@ -15,6 +17,8 @@ from megatron.core.models.gpt.experimental_attention_variant_module_specs import
 from megatron.core.models.gpt.heterogeneous.heterogeneous_layer_specs import (
     get_gpt_heterogeneous_layer_spec,
 )
+from megatron.core.transformer.dot_product_attention import DotProductAttention
+from megatron.core.transformer.enums import AttnBackend
 from megatron.core.transformer.spec_utils import import_module
 from megatron.training import get_args, print_rank_0
 from megatron.training.arguments import core_transformer_config_from_args
@@ -124,7 +128,7 @@ def _get_transformer_layer_spec(use_te, config):
         transformer_layer_spec: The transformer layer specification
     """
     if use_te:
-        return get_gpt_layer_with_transformer_engine_spec(
+        spec = get_gpt_layer_with_transformer_engine_spec(
             config.num_moe_experts,
             config.moe_grouped_gemm,
             config.qk_layernorm,
@@ -137,6 +141,18 @@ def _get_transformer_layer_spec(use_te, config):
             kitchen_attention_backend=config.kitchen_attention_backend,
             mla_down_proj_fusion=getattr(config, "mla_down_proj_fusion", False),
         )
+        # The supplied NPU TE attention only implements fused attention.
+        # Keep TE projections and normalization while honoring explicit unfused attention.
+        if (
+            hasattr(torch, "npu")
+            and torch.npu.is_available()
+            and config.attention_backend == AttnBackend.unfused
+            and not config.multi_latent_attention
+            and config.num_moe_experts is None
+        ):
+            spec.submodules.self_attention.submodules.core_attention = DotProductAttention
+            print_rank_0("Ascend unfused attention: " + DotProductAttention.__module__)
+        return spec
     elif config.transformer_impl == "inference_optimized":
         return get_gpt_layer_with_inference_spec(
             config.qk_layernorm,

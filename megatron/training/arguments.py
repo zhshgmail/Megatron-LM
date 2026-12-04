@@ -1359,9 +1359,14 @@ def validate_args(args, defaults={}):
         assert not args.use_flash_attn, "Flash attention can not be used in deterministic mode."
         assert not args.cross_entropy_loss_fusion, "Cross Entropy Fusion is currently not deterministic."
 
-        all_reduce_choices = ["Tree", "Ring", "CollnetDirect", "CollnetChain", "^NVLS"]
-        assert os.getenv("NCCL_ALGO", -1) != -1 and os.getenv("NCCL_ALGO") in all_reduce_choices, \
-            f"NCCL_ALGO must be one of {all_reduce_choices}."
+        if args.distributed_backend == "hccl":
+            assert os.getenv("HCCL_DETERMINISTIC", "").lower() == "true", (
+                "Set HCCL_DETERMINISTIC=true for deterministic HCCL."
+            )
+        else:
+            all_reduce_choices = ["Tree", "Ring", "CollnetDirect", "CollnetChain", "^NVLS"]
+            assert os.getenv("NCCL_ALGO", -1) != -1 and os.getenv("NCCL_ALGO") in all_reduce_choices, \
+                f"NCCL_ALGO must be one of {all_reduce_choices}."
 
         torch.use_deterministic_algorithms(True)
 

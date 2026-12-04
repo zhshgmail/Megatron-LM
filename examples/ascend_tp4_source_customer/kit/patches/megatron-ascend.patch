@@ -1,0 +1,111 @@
+--- a/gpt_builders.py
++++ b/gpt_builders.py
+@@ -1,5 +1,7 @@
+ # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ 
++import torch
++
+ from megatron.core.models.gpt import GPTModel
+ from megatron.core.models.gpt.gpt_layer_specs import (
+     get_gpt_decoder_block_spec,
+@@ -15,6 +17,8 @@
+ from megatron.core.models.gpt.heterogeneous.heterogeneous_layer_specs import (
+     get_gpt_heterogeneous_layer_spec,
+ )
++from megatron.core.transformer.dot_product_attention import DotProductAttention
++from megatron.core.transformer.enums import AttnBackend
+ from megatron.core.transformer.spec_utils import import_module
+ from megatron.training import get_args, print_rank_0
+ from megatron.training.arguments import core_transformer_config_from_args
+@@ -124,7 +128,7 @@
+         transformer_layer_spec: The transformer layer specification
+     """
+     if use_te:
+-        return get_gpt_layer_with_transformer_engine_spec(
++        spec = get_gpt_layer_with_transformer_engine_spec(
+             config.num_moe_experts,
+             config.moe_grouped_gemm,
+             config.qk_layernorm,
+@@ -137,6 +141,18 @@
+             kitchen_attention_backend=config.kitchen_attention_backend,
+             mla_down_proj_fusion=getattr(config, "mla_down_proj_fusion", False),
+         )
++        # The supplied NPU TE attention only implements fused attention.
++        # Keep TE projections and normalization while honoring explicit unfused attention.
++        if (
++            hasattr(torch, "npu")
++            and torch.npu.is_available()
++            and config.attention_backend == AttnBackend.unfused
++            and not config.multi_latent_attention
++            and config.num_moe_experts is None
++        ):
++            spec.submodules.self_attention.submodules.core_attention = DotProductAttention
++            print_rank_0("Ascend unfused attention: " + DotProductAttention.__module__)
++        return spec
+     elif config.transformer_impl == "inference_optimized":
+         return get_gpt_layer_with_inference_spec(
+             config.qk_layernorm,
+--- a/megatron/training/config/common_config.py
++++ b/megatron/training/config/common_config.py
+@@ -71,7 +71,7 @@
+ class DistributedInitConfig:
+     """Configuration settings for distributed training initialization."""
+ 
+-    distributed_backend: Literal["nccl", "gloo"] = "nccl"
++    distributed_backend: Literal["nccl", "gloo", "hccl"] = "nccl"
+     """Which backend to use for distributed training."""
+ 
+     distributed_timeout_minutes: int = 10
+--- a/megatron/training/arguments.py
++++ b/megatron/training/arguments.py
+@@ -1359,9 +1359,14 @@
+         assert not args.use_flash_attn, "Flash attention can not be used in deterministic mode."
+         assert not args.cross_entropy_loss_fusion, "Cross Entropy Fusion is currently not deterministic."
+ 
+-        all_reduce_choices = ["Tree", "Ring", "CollnetDirect", "CollnetChain", "^NVLS"]
+-        assert os.getenv("NCCL_ALGO", -1) != -1 and os.getenv("NCCL_ALGO") in all_reduce_choices, \
+-            f"NCCL_ALGO must be one of {all_reduce_choices}."
++        if args.distributed_backend == "hccl":
++            assert os.getenv("HCCL_DETERMINISTIC", "").lower() == "true", (
++                "Set HCCL_DETERMINISTIC=true for deterministic HCCL."
++            )
++        else:
++            all_reduce_choices = ["Tree", "Ring", "CollnetDirect", "CollnetChain", "^NVLS"]
++            assert os.getenv("NCCL_ALGO", -1) != -1 and os.getenv("NCCL_ALGO") in all_reduce_choices, \
++                f"NCCL_ALGO must be one of {all_reduce_choices}."
+ 
+         torch.use_deterministic_algorithms(True)
+ 
+--- a/megatron/core/datasets/Makefile
++++ b/megatron/core/datasets/Makefile
+@@ -2,7 +2,7 @@
+ CPPFLAGS += $(shell python3 -m pybind11 --includes)
+ 
+ LIBNAME = helpers_cpp
+-LIBEXT = $(shell python3-config --extension-suffix)
++LIBEXT = $(shell python3 -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+ 
+ OUT = $(LIBNAME)$(LIBEXT)
+ SRC = helpers.cpp
+--- a/megatron/core/tokenizers/text/libraries/huggingface_tokenizer.py
++++ b/megatron/core/tokenizers/text/libraries/huggingface_tokenizer.py
+@@ -4,7 +4,7 @@
+ from typing import List, Optional
+ 
+ try:
+-    from transformers import AutoTokenizer
++    from transformers import AutoTokenizer, GPT2TokenizerFast
+ 
+     HAVE_TRANSFORMERS = True
+ except ModuleNotFoundError:
+@@ -66,7 +66,9 @@
+ 
+         try:
+             # this logic deals with different huggingface tokenizers having different args
+-            if vocab_file is None:
++            if tokenizer_path == "gpt2" and vocab_file is not None and merges_file is not None and use_fast:
++                self.tokenizer = GPT2TokenizerFast(vocab_file=vocab_file, merges_file=merges_file)
++            elif vocab_file is None:
+                 self.tokenizer = AutoTokenizer.from_pretrained(
+                     pretrained_model_name_or_path=tokenizer_path,
+                     use_fast=use_fast,

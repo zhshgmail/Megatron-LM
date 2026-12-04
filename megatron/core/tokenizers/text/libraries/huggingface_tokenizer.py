@@ -4,7 +4,7 @@ import logging
 from typing import List, Optional
 
 try:
-    from transformers import AutoTokenizer
+    from transformers import AutoTokenizer, GPT2TokenizerFast
 
     HAVE_TRANSFORMERS = True
 except ModuleNotFoundError:
@@ -66,7 +66,9 @@ class HuggingFaceTokenizer(MegatronTokenizerTextAbstract):
 
         try:
             # this logic deals with different huggingface tokenizers having different args
-            if vocab_file is None:
+            if tokenizer_path == "gpt2" and vocab_file is not None and merges_file is not None and use_fast:
+                self.tokenizer = GPT2TokenizerFast(vocab_file=vocab_file, merges_file=merges_file)
+            elif vocab_file is None:
                 self.tokenizer = AutoTokenizer.from_pretrained(
                     pretrained_model_name_or_path=tokenizer_path,
                     use_fast=use_fast,
