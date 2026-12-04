@@ -150,11 +150,19 @@ class DotProductAttention(MegatronModule):
         packed_seq_params: Optional[PackedSeqParams] = None,
     ):
         """Forward."""
-        assert packed_seq_params is None, (
-            "Packed sequence is not supported by DotProductAttention."
-            "Please use TEDotProductAttention instead."
-        )
         assert attention_bias is None, "Attention bias is not supported for DotProductAttention."
+        if packed_seq_params is not None:
+            assert packed_seq_params.qkv_format == "thd", (
+                f"DotProductAttention packed sequence only supports qkv_format=thd, "
+                f"got {packed_seq_params.qkv_format!r}."
+            )
+            return self._forward_thd(
+                query=query,
+                key=key,
+                value=value,
+                attn_mask_type=attn_mask_type,
+                packed_seq_params=packed_seq_params,
+            )
 
         # ===================================
         # Raw attention scores. [b, n/p, s, s]
@@ -249,6 +257,102 @@ class DotProductAttention(MegatronModule):
         context = context.view(*new_context_shape)
 
         return context
+
+
+    def _forward_thd(
+        self,
+        query: Tensor,
+        key: Tensor,
+        value: Tensor,
+        attn_mask_type: Optional[AttnMaskType],
+        packed_seq_params: PackedSeqParams,
+    ) -> Tensor:
+        """Packed variable-length THD attention using per-sequence PyTorch SDPA."""
+        assert self.softmax_offset is None, (
+            "softmax_offset is not supported in DotProductAttention THD mode."
+        )
+        if query.dim() == 4:
+            assert query.size(1) == 1, f"Expected dummy batch dim 1 for THD, got {query.shape}"
+            query = query.squeeze(1)
+            key = key.squeeze(1)
+            value = value.squeeze(1)
+
+        repeat_factor = (
+            self.num_attention_heads_per_partition // self.num_query_groups_per_partition
+        )
+        if repeat_factor > 1:
+            key = key.repeat_interleave(repeat_factor, dim=1)
+            value = value.repeat_interleave(repeat_factor, dim=1)
+
+        cu_q = packed_seq_params.cu_seqlens_q
+        cu_kv = (
+            packed_seq_params.cu_seqlens_kv
+            if packed_seq_params.cu_seqlens_kv is not None
+            else cu_q
+        )
+        cu_q_pad = packed_seq_params.cu_seqlens_q_padded
+        cu_kv_pad = packed_seq_params.cu_seqlens_kv_padded
+
+        cu_q_list = cu_q.tolist()
+        cu_kv_list = cu_kv.tolist()
+        cu_q_pad_list = cu_q_pad.tolist() if cu_q_pad is not None else None
+        cu_kv_pad_list = cu_kv_pad.tolist() if cu_kv_pad is not None else None
+
+        effective_scale = self.softmax_scale * (
+            self.layer_number if self.config.apply_query_key_layer_scaling else 1.0
+        )
+        mask_type = self.attn_mask_type if attn_mask_type is None else attn_mask_type
+        is_causal = mask_type != AttnMaskType.no_mask
+        dropout_p = self.attention_dropout.p if self.training else 0.0
+
+        outputs = []
+        total_q = query.size(0)
+        num_seqs = len(cu_q_list) - 1
+        for i in range(num_seqs):
+            len_q = cu_q_list[i + 1] - cu_q_list[i]
+            len_kv = cu_kv_list[i + 1] - cu_kv_list[i]
+            if cu_q_pad_list is not None:
+                start_q = cu_q_pad_list[i]
+                pad_end_q = cu_q_pad_list[i + 1]
+                end_q = start_q + len_q
+            else:
+                start_q = cu_q_list[i]
+                end_q = cu_q_list[i + 1]
+                pad_end_q = end_q
+            if cu_kv_pad_list is not None:
+                start_kv = cu_kv_pad_list[i]
+                end_kv = start_kv + len_kv
+            else:
+                start_kv = cu_kv_list[i]
+                end_kv = cu_kv_list[i + 1]
+
+            if len_q > 0 and len_kv > 0:
+                q_i = query[start_q:end_q].transpose(0, 1).unsqueeze(0)
+                k_i = key[start_kv:end_kv].transpose(0, 1).unsqueeze(0)
+                v_i = value[start_kv:end_kv].transpose(0, 1).unsqueeze(0)
+                out_i = torch.nn.functional.scaled_dot_product_attention(
+                    q_i,
+                    k_i,
+                    v_i,
+                    attn_mask=None,
+                    dropout_p=dropout_p,
+                    is_causal=is_causal,
+                    scale=effective_scale,
+                )
+                outputs.append(out_i.squeeze(0).transpose(0, 1))
+            elif len_q > 0:
+                outputs.append(query.new_zeros((len_q, query.size(1), value.size(2))))
+
+            if pad_end_q > end_q:
+                outputs.append(query.new_zeros((pad_end_q - end_q, query.size(1), value.size(2))))
+
+        context = torch.cat(outputs, dim=0) if outputs else query.new_zeros((0, query.size(1), value.size(2)))
+        if context.size(0) < total_q:
+            context = torch.cat(
+                [context, query.new_zeros((total_q - context.size(0), query.size(1), value.size(2)))],
+                dim=0,
+            )
+        return context.contiguous()
 
     def sharded_state_dict(
         self,
