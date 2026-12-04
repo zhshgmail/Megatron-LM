@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+from replay_compare import grade, rank_differences, scalar_series
+
 STEP = re.compile(r"\biteration\s+(\d+)\s*/\s*100\s*\|")
 ENDPOINT = re.compile(r"loss at iteration 100 on (validation|test) set\s*\|")
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|inf|nan)"
@@ -69,20 +71,15 @@ def read_run(output, first):
     events = [str(file.relative_to(output)) for file in directory.glob("events.out.tfevents.*")
               if file.stat().st_size]
     accumulator = EventAccumulator(str(directory), size_guidance={"scalars": 0}).Reload()
-    loss_events = accumulator.Scalars("lm loss")
-    if (
-        len(loss_events) != len(steps)
-        or {event.step for event in loss_events} != set(steps)
-        or not all(math.isfinite(event.value) for event in loss_events)
-    ):
-        raise ValueError(f"{output.name} TensorBoard loss series does not cover the training steps")
+    series = scalar_series(accumulator, steps)
 
     return {
         "steps": steps,
         "endpoints": endpoints,
         "identities": identities,
         "tensorboard": events,
-        "tensorboard_loss": {event.step: event.value for event in loss_events},
+        "tensorboard_loss": series["lm loss"],
+        "scalars": series,
         "execution": json.loads((output / "exit.json").read_text()),
     }
 
@@ -102,7 +99,13 @@ def compare(output):
         }
         for split in ("validation", "test")
     }
+    scores = grade(fresh["scalars"], resume["scalars"])
+    matched = all(score["unequal"] == 0 for score in scores.values())
     return {
+        "perTagResumeSteps51to100": scores,
+        "exactMatches": sum(50 - row["unequal"] for row in scores.values()),
+        "totalComparisons": 350,
+        "matched_cold_replay": matched and all(v == 0 for split in endpoint_delta.values() for v in split.values()),
         "fresh": fresh, "resume": resume,
         "resume_minus_fresh_train_loss": per_step,
         "max_absolute_train_loss_delta": max(map(abs, per_step.values())),
@@ -112,7 +115,16 @@ def compare(output):
 
 if __name__ == "__main__":
     output = Path(sys.argv[1])
+    from checkpoint_receipt import record
     report = compare(output)
-    (output / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
+    result = output / "comparison.json"
+    result.write_text(json.dumps(report, indent=2) + "\n")
+    record(output / "fresh/checkpoints/iter_0000050", output)
+    report["rank_differences"] = rank_differences(output)
+    scratch = result.with_suffix(".tmp")
+    scratch.write_text(json.dumps(report, indent=2) + "\n")
+    scratch.replace(result)
     print("Maximum absolute overlap loss delta:", report["max_absolute_train_loss_delta"])
     print("Held-out deltas:", report["resume_minus_fresh_held_out_metrics"])
+    if not report["matched_cold_replay"]:
+        raise SystemExit("Cold replay diverged. See comparison.json and the rank receipts.")

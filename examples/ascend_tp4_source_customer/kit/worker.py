@@ -41,6 +41,9 @@ identity = {
     "entrypoint": str(entrypoint),
     "python": sys.executable,
     "rank": rank,
+    "global_rank": int(os.environ["RANK"]),
+    "logical_device": torch.npu.current_device(),
+    "visible_devices": os.environ["ASCEND_RT_VISIBLE_DEVICES"],
     "device": torch.npu.get_device_name(rank),
     "optimizer": Adam.__module__ + "." + Adam.__name__,
     "modules": {
@@ -50,4 +53,7 @@ identity = {
 }
 os.write(1, ("KIT_IDENTITY " + json.dumps(identity) + "\n").encode())
 
+from replay_probe import install
+
+install()
 runpy.run_path(str(entrypoint), run_name="__main__")
