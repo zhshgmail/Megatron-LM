@@ -90,7 +90,9 @@ def save_state_dict_async_plan(
         cached_central_plan, cached_local_plan, validated_cache_reuse = cached_ckpt_structure
 
     rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
-    dist_wrapper = _DistWrapper(process_group, True, coordinator_rank)
+    # A one-rank group owns its complete save plan and all write results.
+    use_dist = torch.distributed.get_world_size(process_group) > 1
+    dist_wrapper = _DistWrapper(process_group, use_dist, coordinator_rank)
     if planner is None:
         planner = DefaultSavePlanner()
     assert planner is not None
