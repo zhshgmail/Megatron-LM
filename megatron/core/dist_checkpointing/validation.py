@@ -327,7 +327,8 @@ def _validate_common_state_dict(common_state_dict: CommonStateDict) -> None:
     Args:
         common_state_dict: The common state dict present in all ransk
     """
-    if not torch.distributed.is_initialized():
+    # Only other ranks can disagree with the common state on rank zero.
+    if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
         return
 
     # Broadcast the common state dict from rank 0 to all other ranks
