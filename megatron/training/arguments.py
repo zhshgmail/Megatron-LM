@@ -2886,6 +2886,9 @@ def _add_data_args(parser):
                        help='Probability of replacing a token with mask.')
     group.add_argument('--short-seq-prob', type=float, default=0.1,
                        help='Probability of producing a short sequence.')
+    group.add_argument('--dataloader-worker-seed', type=int, default=None,
+                       help='Use a separate generator for DataLoader worker seeds. '
+                            'This does not restore stochastic worker transforms.')
     group.add_argument('--num-workers', type=int, default=2,
                        help="Dataloader number of workers.")
     group.add_argument('--reset-position-ids', action='store_true',
