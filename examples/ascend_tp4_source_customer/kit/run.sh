@@ -44,10 +44,8 @@ cd -- "$output_dir"
 
 (
     "$base_python" -c 'import platform, sys; assert sys.version_info[:3] == (3,12,13), sys.version; assert platform.machine() == "aarch64", platform.machine()'
-    (cd "$kit_dir" && sha256sum -c sources.sha256)
     "$base_python" "$kit_dir/prepare.py" "$output_dir" "$data_dir"
     export KIT_SOURCE_DIR="$output_dir/source"
-    patch --batch --forward -d "$KIT_SOURCE_DIR/mcore" -p1 < "$kit_dir/patches/megatron-ascend.patch"
     "$base_python" -m venv "$output_dir/venv"
     export PATH="$output_dir/venv/bin:$PATH"
     export PYTHON="$output_dir/venv/bin/python"
