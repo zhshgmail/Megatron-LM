@@ -23,7 +23,7 @@ from typing import Optional, Union, List, Dict, Any
 from torch.distributed.checkpoint import FileSystemReader, default_planner
 
 from megatron.core import dist_checkpointing, mpu, tensor_parallel
-from megatron.core.dist_checkpointing.mapping import ShardedObject
+from megatron.core.dist_checkpointing.mapping import ShardedObject, ShardedTensor
 from megatron.core.dist_checkpointing.strategies.torch import TorchDistLoadShardedStrategy, TorchDistSaveShardedStrategy
 from megatron.core.dist_checkpointing.strategies.fully_parallel import (
     FullyParallelLoadStrategyWrapper,
@@ -416,7 +416,10 @@ class CheckpointType(Enum):
     FSDP_DTENSOR = auto()
 
 
-def _build_sharded_state_dict_metadata(args: Namespace, dp_cp_group: Optional[torch.distributed.ProcessGroup] = None) -> dict:
+def _build_sharded_state_dict_metadata(
+    args: Namespace, dp_cp_group: Optional[torch.distributed.ProcessGroup] = None,
+    ckpt_type: Optional[CheckpointType] = None,
+) -> dict:
     """Builds metadata used for sharded_state_dict versioning.
 
     The whole content metadata is passed to ``shared_state_dict`` model and optimizer methods
@@ -442,6 +445,12 @@ def _build_sharded_state_dict_metadata(args: Namespace, dp_cp_group: Optional[to
             metadata['distrib_optim_fully_reshardable_mem_efficient'] = args.distrib_optim_fully_reshardable_mem_efficient
         else:
             metadata['distrib_optim_sharding_type'] = 'dp_reshardable'
+
+    if (ckpt_type == CheckpointType.GLOBAL and args.ckpt_format == "torch_dist"
+            and args.distributed_backend == "hccl" and args.bf16
+            and args.world_size == args.tensor_model_parallel_size > 1
+            and metadata.get("distrib_optim_sharding_type") == "dp_reshardable"):
+        metadata["rank_local_model_tp_size"] = args.tensor_model_parallel_size
 
     metadata['singleton_local_shards'] = False
     metadata['chained_optim_avoid_prefix'] = True
@@ -602,7 +611,7 @@ def save_checkpoint(iteration, model, optimizer, opt_param_scheduler, num_floati
             or mpu.get_expert_data_parallel_rank() == 0 \
             or ckpt_type != CheckpointType.LEGACY:
         if ckpt_type != CheckpointType.LEGACY:
-            sharded_sd_metadata = _build_sharded_state_dict_metadata(args, dp_cp_group=dp_cp_group)
+            sharded_sd_metadata = _build_sharded_state_dict_metadata(args, dp_cp_group=dp_cp_group, ckpt_type=ckpt_type)
             if args.use_distributed_optimizer:
                 print_rank_0(f'Storing distributed optimizer sharded state of type'
                              f' {sharded_sd_metadata["distrib_optim_sharding_type"]}')
@@ -985,6 +994,17 @@ def generate_state_dict(
                     }
                 })
             )
+            metadata = (model_sd_kwargs or {}).get("metadata") or {}
+            if metadata.get("rank_local_model_tp_size") == args.tensor_model_parallel_size:
+                # Replicated model tensors can diverge across TP workers. Keep the
+                # canonical key on TP0 and give each other replica its own DCP key.
+                # The dict name (module load target) and layer offsets stay intact.
+                for shard in model_sd.values():
+                    if isinstance(shard, ShardedTensor) and isinstance(shard.replica_id, tuple):
+                        pp_replica, tp_replica, dp_replica = shard.replica_id
+                        if tp_replica:
+                            shard.key = f"tp_replica_{tp_replica}.{shard.key}"
+                            shard.replica_id = (pp_replica, 0, dp_replica)
         else:   # torch, torch_dcp, fsdp_dtensor
             model_sd = model[i].state_dict_for_save_checkpoint()
 

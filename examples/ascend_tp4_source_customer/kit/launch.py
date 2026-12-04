@@ -50,4 +50,7 @@ if __name__ == "__main__":
     load = first / "checkpoints"
     if not (load / "iter_0000050" / ".metadata").is_file():
         raise RuntimeError(f"checkpoint 50 is missing or incomplete under {load}")
-    launch("resume", ["--load", str(load), "--ckpt-step", "50"])
+    # Recreating the fixed WikiText loaders must preserve the restored training CPU RNG.
+    worker_seed = WORKLOAD[WORKLOAD.index("--seed") + 1]
+    launch("resume", ["--load", str(load), "--ckpt-step", "50",
+                      "--dataloader-worker-seed", worker_seed])

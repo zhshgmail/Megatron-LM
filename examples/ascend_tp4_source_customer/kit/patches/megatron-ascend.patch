@@ -58,7 +58,7 @@
      distributed_timeout_minutes: int = 10
 --- a/megatron/training/arguments.py
 +++ b/megatron/training/arguments.py
-@@ -1359,9 +1359,14 @@
+@@ -1359,9 +1359,14 @@ def validate_args(args, defaults={}):
          assert not args.use_flash_attn, "Flash attention can not be used in deterministic mode."
          assert not args.cross_entropy_loss_fusion, "Cross Entropy Fusion is currently not deterministic."
  
@@ -76,6 +76,16 @@
  
          torch.use_deterministic_algorithms(True)
  
+@@ -2886,6 +2891,9 @@ def _add_data_args(parser):
+                        help='Probability of replacing a token with mask.')
+     group.add_argument('--short-seq-prob', type=float, default=0.1,
+                        help='Probability of producing a short sequence.')
++    group.add_argument('--dataloader-worker-seed', type=int, default=None,
++                       help='Use a separate generator for DataLoader worker seeds. '
++                            'This does not restore stochastic worker transforms.')
+     group.add_argument('--num-workers', type=int, default=2,
+                        help="Dataloader number of workers.")
+     group.add_argument('--reset-position-ids', action='store_true',
 --- a/megatron/core/datasets/Makefile
 +++ b/megatron/core/datasets/Makefile
 @@ -2,7 +2,7 @@
@@ -172,3 +182,18 @@
          else:   # torch, torch_dcp, fsdp_dtensor
              model_sd = model[i].state_dict_for_save_checkpoint()
  
+--- a/megatron/training/datasets/data_samplers.py
++++ b/megatron/training/datasets/data_samplers.py
+@@ -99,6 +99,12 @@ def build_pretraining_data_loader(dataset, consumed_samples):
+         extra_kwargs = {"collate_fn": lambda x: x,}
+     else:
+         extra_kwargs = {}
++    worker_seed = getattr(args, 'dataloader_worker_seed', None)
++    if worker_seed is not None:
++        split_offset = split.value if isinstance(split, Split) else 0
++        extra_kwargs['generator'] = torch.Generator(device='cpu').manual_seed(
++            worker_seed + split_offset + 3 * mpu.get_data_parallel_rank()
++        )
+     return torch.utils.data.DataLoader(
+         dataset,
+         batch_sampler=batch_sampler,

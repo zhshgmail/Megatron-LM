@@ -99,6 +99,12 @@ def build_pretraining_data_loader(dataset, consumed_samples):
         extra_kwargs = {"collate_fn": lambda x: x,}
     else:
         extra_kwargs = {}
+    worker_seed = getattr(args, 'dataloader_worker_seed', None)
+    if worker_seed is not None:
+        split_offset = split.value if isinstance(split, Split) else 0
+        extra_kwargs['generator'] = torch.Generator(device='cpu').manual_seed(
+            worker_seed + split_offset + 3 * mpu.get_data_parallel_rank()
+        )
     return torch.utils.data.DataLoader(
         dataset,
         batch_sampler=batch_sampler,
