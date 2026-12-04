@@ -925,16 +925,27 @@ def pretrain(
 
     # Initialize program_start_global with a fallback value in case set_startup_timestamps() wasn't called
     program_start_global = _TRAIN_START_TIME
+    _use_int64_ts = hasattr(torch, 'npu') and torch.npu.is_available()
     if _STARTUP_TIMESTAMPS['program_start'] is not None:
-        program_start_global = torch.tensor([_STARTUP_TIMESTAMPS['program_start']], dtype=torch.double, device='cuda')
-        torch.distributed.all_reduce(program_start_global, op=torch.distributed.ReduceOp.MIN)
-        program_start_global = program_start_global.item()
+        if _use_int64_ts:
+            program_start_global = torch.tensor([int(_STARTUP_TIMESTAMPS['program_start'] * 1e6)], dtype=torch.int64, device='cuda')
+            torch.distributed.all_reduce(program_start_global, op=torch.distributed.ReduceOp.MIN)
+            program_start_global = program_start_global.item() / 1e6
+        else:
+            program_start_global = torch.tensor([_STARTUP_TIMESTAMPS['program_start']], dtype=torch.double, device='cuda')
+            torch.distributed.all_reduce(program_start_global, op=torch.distributed.ReduceOp.MIN)
+            program_start_global = program_start_global.item()
     set_startup_timestamps(program_start=program_start_global)
 
     global _LEGACY_TRAIN_START_TIME
-    start_time_tensor = torch.tensor([_LEGACY_TRAIN_START_TIME], dtype=torch.double, device='cuda')
-    torch.distributed.all_reduce(start_time_tensor, op=torch.distributed.ReduceOp.MIN)
-    _LEGACY_TRAIN_START_TIME = start_time_tensor.item()
+    if _use_int64_ts:
+        start_time_tensor = torch.tensor([int(_LEGACY_TRAIN_START_TIME * 1e6)], dtype=torch.int64, device='cuda')
+        torch.distributed.all_reduce(start_time_tensor, op=torch.distributed.ReduceOp.MIN)
+        _LEGACY_TRAIN_START_TIME = start_time_tensor.item() / 1e6
+    else:
+        start_time_tensor = torch.tensor([_LEGACY_TRAIN_START_TIME], dtype=torch.double, device='cuda')
+        torch.distributed.all_reduce(start_time_tensor, op=torch.distributed.ReduceOp.MIN)
+        _LEGACY_TRAIN_START_TIME = start_time_tensor.item()
 
     # Capture megatron init end time (matches original time.time() placement)
     megatron_init_end = time.time()

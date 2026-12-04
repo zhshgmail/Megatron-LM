@@ -18,9 +18,9 @@ from megatron.core.transformer.utils import (
     sharded_state_dict_default,
 )
 
-_FLOAT_TYPES = (torch.FloatTensor, torch.cuda.FloatTensor)
-_HALF_TYPES = (torch.HalfTensor, torch.cuda.HalfTensor)
-_BF16_TYPES = (torch.BFloat16Tensor, torch.cuda.BFloat16Tensor)
+_FLOAT_TYPES = (torch.FloatTensor, torch.cuda.FloatTensor) + ((torch.npu.FloatTensor,) if hasattr(torch, 'npu') else ())
+_HALF_TYPES = (torch.HalfTensor, torch.cuda.HalfTensor) + ((torch.npu.HalfTensor,) if hasattr(torch, 'npu') else ())
+_BF16_TYPES = (torch.BFloat16Tensor, torch.cuda.BFloat16Tensor) + ((torch.npu.BFloat16Tensor,) if hasattr(torch, 'npu') else ())
 
 
 def param_is_not_shared(param):  # pylint: disable=missing-function-docstring

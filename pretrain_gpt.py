@@ -20,6 +20,11 @@ from functools import partial
 from typing import List, Optional, Tuple
 
 import torch
+try:
+    import torch_npu  # noqa: F401
+    from torch_npu.contrib import transfer_to_npu  # noqa: F401
+except ImportError:
+    pass
 
 from gpt_builders import gpt_builder
 from megatron.core import parallel_state

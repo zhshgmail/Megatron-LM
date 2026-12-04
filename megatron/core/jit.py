@@ -16,6 +16,9 @@ def noop_decorator(func):
 def enable_jit_fuser():
     '''Enable the JIT fuser'''
     global jit_fuser
+    if hasattr(torch, 'npu') and torch.npu.is_available():
+        jit_fuser = noop_decorator
+        return
     try:
         if is_torch_min_version("2.2.0a0"):
             jit_fuser = torch.compile
