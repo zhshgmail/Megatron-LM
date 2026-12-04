@@ -923,18 +923,19 @@ def pretrain(
     main_entry = _STARTUP_TIMESTAMPS.get('main_entry')
     pretrain_entry = _STARTUP_TIMESTAMPS.get('pretrain_entry')
 
+    # HCCL timing reductions use integer microseconds instead of device float64.
     # Initialize program_start_global with a fallback value in case set_startup_timestamps() wasn't called
     program_start_global = _TRAIN_START_TIME
     if _STARTUP_TIMESTAMPS['program_start'] is not None:
-        program_start_global = torch.tensor([_STARTUP_TIMESTAMPS['program_start']], dtype=torch.double, device='cuda')
+        program_start_global = torch.tensor([round(_STARTUP_TIMESTAMPS['program_start'] * 1e6)], dtype=torch.int64, device='cuda')
         torch.distributed.all_reduce(program_start_global, op=torch.distributed.ReduceOp.MIN)
-        program_start_global = program_start_global.item()
+        program_start_global = program_start_global.item() / 1e6
     set_startup_timestamps(program_start=program_start_global)
 
     global _LEGACY_TRAIN_START_TIME
-    start_time_tensor = torch.tensor([_LEGACY_TRAIN_START_TIME], dtype=torch.double, device='cuda')
+    start_time_tensor = torch.tensor([round(_LEGACY_TRAIN_START_TIME * 1e6)], dtype=torch.int64, device='cuda')
     torch.distributed.all_reduce(start_time_tensor, op=torch.distributed.ReduceOp.MIN)
-    _LEGACY_TRAIN_START_TIME = start_time_tensor.item()
+    _LEGACY_TRAIN_START_TIME = start_time_tensor.item() / 1e6
 
     # Capture megatron init end time (matches original time.time() placement)
     megatron_init_end = time.time()
@@ -1027,6 +1028,8 @@ def pretrain(
         model_provider, model_type, checkpointing_context=checkpointing_context
     )
 
+    from port_runtime import record_worker
+    record_worker(args, model, optimizer)
     timers('model-and-optimizer-setup').stop()
     print_datetime('after model, optimizer, and learning rate ' 'scheduler are built')
     config = get_model_config(model[0])
@@ -1240,7 +1243,7 @@ def pretrain(
                 prefix, forward_step_func,
                 valid_data_iterator, model,
                 iteration, process_non_loss_data_func, config,
-                verbose=True, write_to_tensorboard=not args.skip_train,
+                verbose=True, write_to_tensorboard=True,
                 non_loss_data_func=non_loss_data_func
             )
 
@@ -1255,9 +1258,13 @@ def pretrain(
             process_non_loss_data_func,
             config,
             verbose=True,
-            write_to_tensorboard=not args.skip_train,
+            write_to_tensorboard=True,
             non_loss_data_func=non_loss_data_func,
         )
+
+    writer = get_tensorboard_writer()
+    if writer is not None:
+        writer.flush()
 
     wandb_writer = get_wandb_writer()
     if wandb_writer:
@@ -3496,22 +3503,23 @@ def evaluate_and_print_results(
         # Timelimit hit during evaluation
         if timelimit:
             return
+        split = "test" if prefix.endswith("on test set") else "validation"
         string = f' validation{suffix} loss at {prefix} | '
         for key in total_loss_dict:
             string += '{} value: {:.6E} | '.format(key, total_loss_dict[key].item())
             ppl = math.exp(min(20, total_loss_dict[key].item()))
             string += '{} PPL: {:.6E} | '.format(key, ppl)
             if writer:
-                writer.add_scalar('{} validation{}'.format(key, suffix), total_loss_dict[key].item(), iteration)
+                writer.add_scalar('{} {}{}'.format(key, split, suffix), total_loss_dict[key].item(), iteration)
                 writer.add_scalar(
-                    '{} validation{} vs samples'.format(key, suffix),
+                    '{} {}{} vs samples'.format(key, split, suffix),
                     total_loss_dict[key].item(),
                     args.consumed_train_samples,
                 )
                 if args.log_validation_ppl_to_tensorboard:
-                    writer.add_scalar('{} validation{} ppl'.format(key, suffix), ppl, iteration)
+                    writer.add_scalar('{} {}{} ppl'.format(key, split, suffix), ppl, iteration)
                     writer.add_scalar(
-                        '{} validation{} ppl vs samples'.format(key, suffix), ppl, args.consumed_train_samples
+                        '{} {}{} ppl vs samples'.format(key, split, suffix), ppl, args.consumed_train_samples
                     )
                 if wandb_writer and is_last_rank():
                     wandb_writer.log(

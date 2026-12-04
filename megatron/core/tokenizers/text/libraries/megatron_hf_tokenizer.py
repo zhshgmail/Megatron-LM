@@ -94,6 +94,9 @@ class MegatronHFTokenizer(HuggingFaceTokenizer):
             Please see the list of available models: {self._get_available_models_list()}."
             )
 
+        if tokenizer_name == "GPT2BPETokenizer" and vocab_file and merges_file:
+            super().__init__(os.environ["PORT_GPT2_DIR"], **kwargs)
+            return
         vocab_file = self._get_vocab_file(tokenizer_name, vocab_file)
         merges_file = self._get_merges_file(tokenizer_name, vocab_file)
         tokenizer_path = MEGATRON_CONFIG_MAP[tokenizer_name]["tokenizer_name"]

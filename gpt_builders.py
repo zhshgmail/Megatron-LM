@@ -124,7 +124,7 @@ def _get_transformer_layer_spec(use_te, config):
         transformer_layer_spec: The transformer layer specification
     """
     if use_te:
-        return get_gpt_layer_with_transformer_engine_spec(
+        spec = get_gpt_layer_with_transformer_engine_spec(
             config.num_moe_experts,
             config.moe_grouped_gemm,
             config.qk_layernorm,
@@ -137,6 +137,11 @@ def _get_transformer_layer_spec(use_te, config):
             kitchen_attention_backend=config.kitchen_attention_backend,
             mla_down_proj_fusion=getattr(config, "mla_down_proj_fusion", False),
         )
+        from megatron.core.transformer.enums import AttnBackend
+        if config.attention_backend == AttnBackend.unfused:
+            from megatron.core.transformer.dot_product_attention import DotProductAttention
+            spec.submodules.self_attention.submodules.core_attention = DotProductAttention
+        return spec
     elif config.transformer_impl == "inference_optimized":
         return get_gpt_layer_with_inference_spec(
             config.qk_layernorm,
