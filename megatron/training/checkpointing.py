@@ -520,8 +520,9 @@ def save_checkpoint(iteration, model, optimizer, opt_param_scheduler, num_floati
 
     # Only rank zero of the data parallel writes to the disk.
     model = unwrap_model(model)
-    from port_runtime import record_checkpoint
-    record_checkpoint(model, iteration)
+    if os.environ.get('PORT_EVIDENCE'):
+        from port_runtime import record_checkpoint
+        record_checkpoint(model, iteration)
 
     # Handle non_persistent_ckpt flag. Besides overwriting `args.save` and
     # `args.use_dist_ckpt`, non-persistent global ckpt requires no additional logic
@@ -1901,6 +1902,10 @@ def load_checkpoint(ddp_model, optimizer, opt_param_scheduler, load_arg='load', 
                 optimizer.load_state_dict_from_file(optim_checkpoint_name)
             elif not skip_load_to_model_and_opt and optimizer is not None and not optimizer.is_stub_optimizer:
                 optimizer.load_state_dict(state_dict['optimizer'])
+                if ckpt_format == "torch_dist" and os.environ.get("PORT_REPLICA_PROOFS"):
+                    from port_runtime import restore_tp_replicas
+                    restore_tp_replicas(model[0], optimizer, args, state_dict,
+                                        os.environ["PORT_REPLICA_PROOFS"], iteration)
 
             # Load distributed optimizer's custom parameter state.
             # For distributed checkpoint it's already loaded in load_state_dict above

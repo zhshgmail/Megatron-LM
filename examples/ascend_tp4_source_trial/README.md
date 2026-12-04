@@ -18,6 +18,8 @@ The runner launches three separate four-rank `torch.distributed.run` invocations
 
 Effective TP/PP/DP is 4/1/1. The experiment uses BF16, 12 layers of width 512, sequence length 1024, microbatch 4 and global batch 32. The common arguments come from `inputs/workload.json`. These arguments retain the original scheduler horizon of 320,000 updates while the actual run ends at update 100. No timer cuts short the experiment.
 
+On replay the launcher supplies the producer's per-rank model digests from the directory containing its checkpoint tree. In the tested TP4/PP1/DP1 BF16 HCCL run, the distributed optimizer independently saved each rank's FP32 main weights. When a loaded model differs from its producer digest, the trial considers only trainable BF16 replicas described by the sharded model. It checks the reconstructed whole-model digest before copying any replacement. An unsupported layout or failed proof stops the opted-in run. The launcher leaves the normal Megatron checkpoint reader in use outside this option.
+
 ## Reading a run
 
 - `run.log` records preparation and combined output. Each stage's `command.json` records its native argv, UTC start/end, elapsed seconds and exit code. `native.log` is the corresponding torchrun output.
@@ -28,7 +30,7 @@ Effective TP/PP/DP is 4/1/1. The experiment uses BF16, 12 layers of width 512, s
 Re-read an existing result without launching training.
 
 ```bash
-/run/port/venv/bin/python read_results.py /run/port
+/run/port/venv/bin/python read_results.py /run/port --result /tmp/replay-audit.json
 /run/port/venv/bin/python -m tensorboard.main --logdir /run/port --host 127.0.0.1
 ```
 
@@ -49,7 +51,7 @@ The three original compressed archives and the frozen workload are hard links to
 | `inputs/te.tar.gz` | Ascend TransformerEngineNPU `47d60449` | README, setup, dense TE modules, attention backend implementation, FusedAdam and multi-tensor operations |
 | `inputs/adaptor.tar.gz` | Ascend MegatronAdaptor `f707a3b6` | README, feature registration, public torch_npu transfer, original dataset helper, RNG and TE adaptations |
 
-The generic input and verification guidance came from the installed Autoport `autoport-native-port` and `autoport-knowledge-query` skill documents, plus MindSpeed-Agent domain checkout `3918525e`, `plugins/model-migration/skills/validate-mindspeed-training-scenarios/SKILL.md` and the relevant training flow and scenario contract sections. The engineering evidence came from the supplied upstream source. No case-specific knowledge corpus or prior Megatron solution was used.
+The generic input and verification guidance came from the installed Autoport `autoport-native-port` and `autoport-knowledge-query` skill documents, plus MindSpeed-Agent domain checkout `3918525e`, `plugins/model-migration/skills/validate-mindspeed-training-scenarios/SKILL.md` and the relevant training flow and scenario contract sections. The engineering evidence came from the supplied upstream source. The new instance did not apply an earlier case patch. It read required project memory containing earlier findings and measurements, so the exercise does not establish blind adoption.
 
 The edits are declared by exact source anchors in `prepare.py`.
 

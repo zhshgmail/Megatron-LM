@@ -11,15 +11,68 @@ def identity(cls):
     return {"class": f"{cls.__module__}.{cls.__qualname__}", "file": inspect.getfile(cls)}
 
 
-def model_sha256(model):
+def model_sha256(model, replacements=None):
     import torch
 
     digest = hashlib.sha256()
     for name, tensor in model.named_parameters():
+        if replacements is not None:
+            tensor = replacements.get(id(tensor), tensor)
         cpu = tensor.detach().cpu().contiguous()
         digest.update(f"{name}:{tuple(cpu.shape)}:{cpu.dtype}\n".encode())
         digest.update(memoryview(cpu.reshape(-1).view(torch.uint8).numpy()))
     return digest.hexdigest()
+
+
+def restore_tp_replicas(model, optimizer, args, checkpoint, expected_dir, iteration):
+    """Recover this kit's BF16 replicas only when the producer hash proves every model byte."""
+    import torch
+    from megatron.core import parallel_state as mpu
+    from megatron.core.dist_checkpointing.optimizer import get_param_id_to_sharded_param_map
+    from megatron.core.optimizer import DistributedOptimizer
+
+    saved = checkpoint["args"]
+    layout = checkpoint["optimizer"]
+    topology = ("world_size", "tensor_model_parallel_size", "pipeline_model_parallel_size",
+                "context_parallel_size")
+    for config in (saved, args):
+        if tuple(getattr(config, key, None) for key in topology) != (4, 4, 1, 1):
+            raise ValueError("Replica recovery requires the producer's TP4/PP1/DP1 topology")
+    group, = getattr(optimizer, "chained_optimizers", [optimizer])
+    if (not isinstance(group, DistributedOptimizer) or not args.bf16
+            or args.fp8 or args.use_precision_aware_optimizer or args.use_megatron_fsdp
+            or args.num_experts or torch.distributed.get_backend() != "hccl"
+            or torch.distributed.get_world_size(group.data_parallel_group) != 1
+            or layout.get("param_state_sharding_type") != "dp_reshardable"
+            or "param_state" not in layout):
+        raise ValueError("Unsupported optimizer or checkpoint for TP4 replica recovery")
+    rank = torch.distributed.get_rank()
+    expected = (Path(expected_dir) / f"model-{iteration}-rank-{rank}.sha256").read_text().strip()
+    if model_sha256(model) == expected:
+        return
+    tp_rank = mpu.get_tensor_model_parallel_rank()
+    if tp_rank == 0:
+        raise ValueError("The canonical TP replica differs from its producer digest")
+    params = list(model.parameters())
+    metadata = {"dp_cp_group": mpu.get_data_parallel_group(with_context_parallel=True)}
+    descriptors = get_param_id_to_sharded_param_map(model.sharded_state_dict(metadata=metadata), params)
+    replacements = {}
+    for index, param in enumerate(params):
+        desc = descriptors.get(index)
+        if desc is None or desc.replica_id != (0, tp_rank, 0):
+            continue
+        if not param.requires_grad or param.dtype != torch.bfloat16 or param not in group.model_param_gbuf_map:
+            continue
+        master = group._get_main_param_and_optimizer_states(param)["param"]
+        if master.dtype != torch.float32 or master.numel() != param.numel():
+            raise ValueError("Missing complete FP32 master for a replicated BF16 parameter")
+        replacements[id(param)] = master.detach().reshape_as(param).to(param.dtype)
+    if model_sha256(model, replacements) != expected:
+        raise ValueError("Rank-local optimizer replicas do not reproduce the producer model")
+    with torch.no_grad():
+        for param in params:
+            if id(param) in replacements:
+                param.copy_(replacements[id(param)])
 
 
 def record_checkpoint(model, iteration):

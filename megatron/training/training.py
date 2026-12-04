@@ -1028,8 +1028,9 @@ def pretrain(
         model_provider, model_type, checkpointing_context=checkpointing_context
     )
 
-    from port_runtime import record_worker
-    record_worker(args, model, optimizer)
+    if os.environ.get('PORT_EVIDENCE'):
+        from port_runtime import record_worker
+        record_worker(args, model, optimizer)
     timers('model-and-optimizer-setup').stop()
     print_datetime('after model, optimizer, and learning rate ' 'scheduler are built')
     config = get_model_config(model[0])

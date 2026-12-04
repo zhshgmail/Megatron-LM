@@ -69,10 +69,18 @@ def prepare(root):
 '''),
     ])
     edit(root, "megatron/training/checkpointing.py", [
+        ("                optimizer.load_state_dict(state_dict['optimizer'])\n",
+         """                optimizer.load_state_dict(state_dict['optimizer'])
+                if ckpt_format == "torch_dist" and os.environ.get("PORT_REPLICA_PROOFS"):
+                    from port_runtime import restore_tp_replicas
+                    restore_tp_replicas(model[0], optimizer, args, state_dict,
+                                        os.environ["PORT_REPLICA_PROOFS"], iteration)
+"""),
         ("    model = unwrap_model(model)\n\n    # Handle non_persistent_ckpt flag.",
          "    model = unwrap_model(model)\n"
-         "    from port_runtime import record_checkpoint\n"
-         "    record_checkpoint(model, iteration)\n\n    # Handle non_persistent_ckpt flag."),
+         "    if os.environ.get('PORT_EVIDENCE'):\n"
+         "        from port_runtime import record_checkpoint\n"
+         "        record_checkpoint(model, iteration)\n\n    # Handle non_persistent_ckpt flag."),
     ])
     edit(root, "megatron/training/training.py", [
         ("    # Initialize program_start_global with a fallback value",
@@ -87,8 +95,9 @@ def prepare(root):
         ("_LEGACY_TRAIN_START_TIME = start_time_tensor.item()",
          "_LEGACY_TRAIN_START_TIME = start_time_tensor.item() / 1e6"),
         ("    timers('model-and-optimizer-setup').stop()",
-         "    from port_runtime import record_worker\n"
-         "    record_worker(args, model, optimizer)\n"
+         "    if os.environ.get('PORT_EVIDENCE'):\n"
+         "        from port_runtime import record_worker\n"
+         "        record_worker(args, model, optimizer)\n"
          "    timers('model-and-optimizer-setup').stop()"),
         ("verbose=True, write_to_tensorboard=not args.skip_train,\n                non_loss_data_func=non_loss_data_func",
          "verbose=True, write_to_tensorboard=True,\n                non_loss_data_func=non_loss_data_func"),

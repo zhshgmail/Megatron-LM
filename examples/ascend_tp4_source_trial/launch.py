@@ -45,6 +45,8 @@ def run_stage(stage, argv, output):
     folder = output / stage
     folder.mkdir(exist_ok=False)
     env = dict(os.environ, PORT_STAGE=stage, PORT_EVIDENCE=str(folder))
+    if stage == "replay":
+        env["PORT_REPLICA_PROOFS"] = str(Path(argv[argv.index("--load") + 1]).parent)
     start = time.monotonic()
     receipt = {"argv": argv, "start_utc": datetime.now(timezone.utc).isoformat(),
                "cwd": str(output / "source/mcore")}
